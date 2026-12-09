@@ -12,9 +12,11 @@
   const YIELD_COLOR = '#FF0000';
   // peças: 1 pedivela direito (o simulado), 2 eixo, 3 parafusos, 4 pedal (desenhado aqui), 5 coroas, 6 pedivela esquerdo
   const PART_COLORS = ['#C9CED4', '#6F8FB3', '#1F9E89', '#3D434A', '#B08D57', '#6B737D'];
+  const BIKE_COLORS = ['#56616C', '#2A2E33'];   // 7 quadro, 8 pneus e selim
   const PART_KEYS = ['part.right', 'part.axle', 'part.bolts', 'part.pedal', 'part.rings', 'part.left'];
   const SEED = 0x5EED2026;
-  const STEPS = 6;
+  const STEPS = 5;
+  const SUBS = { 1: 4, 2: 2 };   // subetapas de cada etapa (as outras têm uma só)
   const PEDAL_OFFSET = 44.5;
   const QR_LIBRARY = 'https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js';
   const QR_INTEGRITY = 'sha512-CNgIRecGo7nphbeZ04Sc13ka07paqdeTu0WR1IM4kNcpmBAUSHSQX0FslNhTDadL4O5SAGapGt4FodqL8My0mA==';
@@ -41,19 +43,24 @@
     wall: stroke('M12 12m-4 0a4 4 0 1 0 8 0 4 4 0 1 0-8 0M12 12m-8 0a8 8 0 1 0 16 0 8 8 0 1 0-16 0'),
     deform: stroke('M4 18c4-12 12-12 16 0', 14),
     drag: stroke('M9 6l-6 6 6 6M15 6l6 6-6 6', 20),
-    force: stroke('M12 3v13M7 11l5 5 5-5M4 20h16')
+    force: stroke('M12 3v13M7 11l5 5 5-5M4 20h16'),
+    prev: stroke('M19 12H5M11 6l-6 6 6 6'),
+    play: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>',
+    pause: '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/></svg>'
   };
 
   // ---------------------------------------------------------------- estado
   const PRESETS = {
     far: { yaw: Math.PI + 0.42, pitch: 0.38, zoom: 1, target: null },
+    system: { yaw: Math.PI + 0.42, pitch: 0.16, zoom: 0.2, target: [-110, 250, 40] },
+    dent: { yaw: Math.PI + 0.62, pitch: 0.3, zoom: 2.1, target: 'dent' },
     assembly: { yaw: Math.PI + 0.6, pitch: 0.42, zoom: 0.62, target: [0, 0, 20] },
     parts: { yaw: Math.PI + 0.3, pitch: 0.82, zoom: 0.68, target: null },
     hot: { yaw: Math.PI + 0.3, pitch: 0.55, zoom: 4.2, target: 'hot' },
     fix: { yaw: Math.PI + 0.3, pitch: 0.5, zoom: 2.6, target: 'hole' }
   };
-  const stepView = (step, sub) => (step === 2 ? (sub ? 'parts' : 'assembly') : step === 5 ? 'hot' : step === 6 ? 'fix' : 'far');
-  const state = { step: 1, sub: 0, force: null, scale: 50, explode: 0, fix: 0, split: 0.58, langOpen: false, share: false, failed: '' };
+  const stepView = (step, sub) => (step === 1 ? ['system', 'dent', 'assembly', 'parts'][sub || 0] : step === 4 ? 'hot' : step === 5 ? 'fix' : 'far');
+  const state = { step: 1, sub: 0, force: null, scale: 50, explode: 0, fix: 0, playing: false, langOpen: false, share: false, failed: '' };
   const stored = (key) => { try { return localStorage.getItem('crank.' + key); } catch (e) { return null; } };
   const store = (key, value) => { try { localStorage.setItem('crank.' + key, value); } catch (e) { /* sem armazenamento */ } };
   state.theme = stored('theme') === 'dark' ? 'dark' : 'light';
@@ -161,6 +168,17 @@
       for (let k = 0; k < 3; k++) surf[o + 6 + k] = m.rvnorm[3 * r + k] / 127;
     }
     m.node = node; m.surf = surf;
+    // Ilustração do amassamento (etapa 1, o problema): a borda do furo do pedal cede para o lado do braço, onde a
+    // simulação mostra o pico. Não é resultado da simulação: só desenha a história que as etapas seguintes explicam.
+    const hc = head.holes['Remote Force'].center, dent = new Float32Array(surf);
+    for (let r = 0; r < head.rv; r++) {
+      const o = 12 * r, dx = surf[o] - hc[0], dy = surf[o + 1] - hc[1], rho = Math.hypot(dx, dy);
+      dent[o + 3] = dent[o + 4] = dent[o + 5] = 0; dent[o + 10] = 0;
+      if (rho > 11 || surf[o + 2] > -20) continue;
+      const ang = Math.atan2(dy, -dx), w = Math.exp(-ang * ang / 0.5) * Math.min(1, Math.max(0, (11 - rho) / 3));
+      dent[o + 3] = 0.9 * w * dx / rho; dent[o + 4] = 0.9 * w * dy / rho; dent[o + 5] = 0.35 * w; dent[o + 10] = Math.min(1, 1.6 * w);
+    }
+    m.dent = dent;
     m.center = [0, 1, 2].map((k) => (head.lo[k] + head.hi[k]) / 2);
     m.radius = Math.hypot(head.hi[0] - head.lo[0], head.hi[1] - head.lo[1], head.hi[2] - head.lo[2]) / 2;
     const hole = head.holes['Remote Force'];
@@ -211,6 +229,15 @@
     cylinder(hc[0], hc[1], p[2] + 22, hr.zmax, hr.r - 0.3, 4, 28);
     box(hc[0] - 30, hc[0] + 30, hc[1] - 9, hc[1] + 9, p[2] - 27, p[2] + 22, 4);
     model.pedal = new Float32Array(verts);
+    // o pedal com folga: sai um pouco do furo e entorta em volta de um eixo horizontal na face do braço
+    const tilt = 0.11, pz = hr.zmin, ct = Math.cos(tilt), st = Math.sin(tilt), loose = new Float32Array(model.pedal);
+    for (let o = 0; o < loose.length; o += 12) {
+      const y = loose[o + 1] - hc[1], z = loose[o + 2] - pz, ny = loose[o + 7], nz = loose[o + 8];
+      loose[o + 1] = hc[1] + ct * y - st * z; loose[o + 2] = pz + st * y + ct * z;
+      loose[o + 7] = ct * ny - st * nz; loose[o + 8] = st * ny + ct * nz;
+    }
+    model.loose = loose;
+    buildBike(hr);
     model.parts = [
       { name: 'axle', buffer: 'cad', range: R[P.axle], dir: [0, 0, 1], dist: 95 },
       { name: 'left', buffer: 'cad', range: R[P.left], dir: [0, 0, 1], dist: 95 },
@@ -219,7 +246,81 @@
       { name: 'pedal', buffer: 'pedal', dir: [0, 0, -1], dist: 60 }
     ];
   }
-  const explodeOf = () => (state.step === 2 ? state.explode : 0);
+  const explodeOf = (name) => (state.step !== 1 ? 0 : state.sub === 1 ? (name === 'pedal' ? 0.8 : 0) : state.explode);
+
+  // Bicicleta em volta do pedivela (etapa 1): geometria típica de estrada, em mm, no sistema do modelo
+  // (movimento central na origem, Y para cima, a bicicleta anda para -X, o lado da corrente em -Z).
+  function buildBike(hr) {
+    const v = [], lines = [], Z = 40;
+    const push = (p, n, id) => v.push(p[0], p[1], p[2], 0, 0, 0, n[0], n[1], n[2], id, 0, 0);
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], len = (a) => Math.hypot(a[0], a[1], a[2]);
+    const unit = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const tube = (a, b, r, id, seg) => {
+      seg = seg || 14;
+      const d = unit(sub(b, a)), u = unit(cross(d, Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])), w = cross(d, u);
+      for (let k = 0; k < seg; k++) {
+        const n = [0, 1].map((j) => { const q = 2 * Math.PI * (k + j) / seg; return [0, 1, 2].map((i) => Math.cos(q) * u[i] + Math.sin(q) * w[i]); });
+        const P = (base, nn) => [0, 1, 2].map((i) => base[i] + r * nn[i]);
+        push(P(a, n[0]), n[0], id); push(P(b, n[0]), n[0], id); push(P(b, n[1]), n[1], id);
+        push(P(a, n[0]), n[0], id); push(P(b, n[1]), n[1], id); push(P(a, n[1]), n[1], id);
+      }
+    };
+    const torus = (c, R, r, id) => {
+      const nu = 96, nv = 10, at = (i, j) => {
+        const u = 2 * Math.PI * i / nu, q = 2 * Math.PI * j / nv, n = [Math.cos(q) * Math.cos(u), Math.cos(q) * Math.sin(u), Math.sin(q)];
+        return [[c[0] + (R + r * Math.cos(q)) * Math.cos(u), c[1] + (R + r * Math.cos(q)) * Math.sin(u), c[2] + r * Math.sin(q)], n];
+      };
+      for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+        const a = at(i, j), b = at(i + 1, j), cc = at(i + 1, j + 1), d = at(i, j + 1);
+        [a, b, cc, a, cc, d].forEach((q) => push(q[0], q[1], id));
+      }
+    };
+    const line = (a, b) => [a, b].forEach((p) => lines.push(p[0], p[1], p[2], 0, 0, 0, 0, 0, 1, 0, 0, 0));
+    const rear = [405, 70, Z], front = [-640, 70, Z], seatTop = [164, 535, Z], headTop = [-515, 590, Z], headLow = [-560, 450, Z];
+    const at = (p, dz) => [p[0], p[1], p[2] + dz];
+    // quadro
+    tube([0, 0, 6], [0, 0, 74], 21, 7);
+    tube([0, 0, Z], seatTop, 15, 7); tube([0, 0, Z], headLow, 19, 7); tube(seatTop, headTop, 14, 7); tube(headLow, headTop, 19, 7);
+    [-1, 1].forEach((sd) => {
+      tube(at([0, 0, Z], 28 * sd), at(rear, 62 * sd), 9, 7);
+      tube(at([150, 505, Z], 18 * sd), at(rear, 62 * sd), 8, 7);
+      tube(at(headLow, 40 * sd), at(front, 52 * sd), 10, 7);
+    });
+    // canote, selim, mesa e guidão
+    tube(seatTop, [192, 625, Z], 13, 1);
+    tube([90, 642, Z], [330, 642, Z], 22, 8, 10);
+    tube(headTop, [-605, 612, Z], 13, 1); tube([-605, 612, Z - 210], [-605, 612, Z + 210], 12, 8);
+    [-1, 1].forEach((sd) => { tube([-605, 612, Z + 210 * sd], [-665, 560, Z + 205 * sd], 12, 8); tube([-665, 560, Z + 205 * sd], [-620, 500, Z + 200 * sd], 12, 8); });
+    // rodas: pneu, aro, cubo e raios
+    [rear, front].forEach((c) => {
+      torus(c, 333, 13, 8); torus(c, 306, 8, 1);
+      tube(at(c, -45), at(c, 45), 18, 1);
+      for (let k = 0; k < 32; k++) {
+        const q = 2 * Math.PI * k / 32, side = k % 2 ? 1 : -1;
+        line([c[0] + 18 * Math.cos(q + 0.3), c[1] + 18 * Math.sin(q + 0.3), c[2] + 32 * side], [c[0] + 300 * Math.cos(q), c[1] + 300 * Math.sin(q), c[2]]);
+      }
+    });
+    // cassete e corrente (da coroa grande, raio 106 mm, ao pinhão, raio 38 mm)
+    [45, 40, 35, 30].forEach((r, k) => tube(at(rear, -24 + 4 * k), at(rear, -21 + 4 * k), r, 1, 28));
+    const r1 = 106, r2 = 38, cz = -11, D = [rear[0], rear[1]], L = Math.hypot(D[0], D[1]), phi = Math.atan2(D[1], D[0]), al = Math.acos((r1 - r2) / L);
+    const chain = [];
+    for (let k = 0; k <= 40; k++) { const q = phi + al + (2 * Math.PI - 2 * al) * k / 40; chain.push([r1 * Math.cos(q), r1 * Math.sin(q), cz]); }
+    for (let k = 0; k <= 14; k++) { const q = phi - al + 2 * al * k / 14; chain.push([D[0] + r2 * Math.cos(q), D[1] + r2 * Math.sin(q), cz]); }
+    chain.push(chain[0]);
+    for (let k = 0; k + 1 < chain.length; k++) tube(chain[k], chain[k + 1], 3.2, 8, 6);
+    // pedal do lado esquerdo, na ponta do pedivela esquerdo
+    const cv = model.cad.verts, left = model.cad.parts.left;
+    let zl = -Infinity;
+    for (let o = 0; o < cv.length; o += 12) if (cv[o + 9] === left && cv[o] < -165) zl = Math.max(zl, cv[o + 2]);
+    if (isFinite(zl)) {
+      const x = -model.hole[0];
+      tube([x, 0, zl], [x, 0, zl + 22], hr.r - 0.3, 4, 20);
+      tube([x - 30, 0, zl + 46], [x + 30, 0, zl + 46], 18, 4, 4);
+    }
+    model.bike = new Float32Array(v);
+    model.bikeLines = new Float32Array(lines);
+  }
   const partShift = (name) => {
     const p = model.parts.find((q) => q.name === name);
     return p.dir.map((d) => d * p.dist * explodeOf(name));
@@ -229,15 +330,12 @@
   // Âncora 3D (mm) ou ponto na foto (fração da largura e da altura); dx, dy em px a partir da âncora.
   function balloons() {
     const s = state.step, sub = state.sub, M = model;
-    if (s === 1) return [
-      [{ photo: [0.42, 0.74], key: 'b.ride', dx: 70, dy: -170, cls: 'key' }],
-      [{ photo: [0.63, 0.43], key: 'b.crank', dx: -60, dy: 140 }],
-      [{ photo: DENT_AT, key: 'b.loose', dx: -120, dy: -170, cls: 'alert' }, { fixed: [1, 1], key: 'b.engineer', cls: 'key' }]
-    ][sub];
     if (!M) return [];
     const hot = M.vmmaxAt, hole = M.hole;
-    if (s === 2) {
-      if (sub === 0) return [{ at: [-120, 12, 95], key: 'b.cad' }];
+    if (s === 1) {
+      if (sub === 0) return [{ at: [hole[0], 75, M.pilot[2]], key: 'b.ride', cls: 'key' }, { at: [110, 14, -36], key: 'b.crank' }];
+      if (sub === 1) return [{ at: [hole[0] - 9.5, 0, -36.5], key: 'b.loose', cls: 'alert' }, { fixed: [1, 1], key: 'b.engineer', cls: 'key' }];
+      if (sub === 2) return [{ at: [-120, 12, 95], key: 'b.cad' }];
       const a = partShift('axle'), b = partShift('bolts'), p = partShift('pedal'), bolt = M.holes['Remote Displacement 4'];
       return [
         { at: [M.holes.axle.center[0], 12, 35 + a[2]], key: 'b.axle' },
@@ -247,12 +345,12 @@
         { at: [120, 12, -30], key: 'b.lever' }
       ];
     }
-    if (s === 3) return sub === 0 ? [{ at: [95, 0, -35], key: 'b.sim' }] : [{ at: [95, 0, -35], key: 'b.mesh', vars: { n: group(M.elements) } }];
-    if (s === 4) return [
+    if (s === 2) return sub === 0 ? [{ at: [95, 0, -35], key: 'b.sim' }] : [{ at: [95, 0, -35], key: 'b.mesh', vars: { n: group(M.elements) } }];
+    if (s === 3) return [
       { at: [hole[0] + 12, 0, -30], key: 'b.bend', dx: 30, dy: -170 },
       { at: hot, key: 'b.peak', dx: -260, dy: 100 }
     ];
-    if (s === 5) {
+    if (s === 4) {
       const f = state.force === null ? fullForce() : state.force;
       return f >= onset()
         ? [{ at: hot, key: 'b.yield', vars: { y: fmt(M.yield) }, dx: -270, dy: -120, cls: 'alert' }, { at: [hole[0], -hole[1] - 7.5, -35], key: 'b.repeat', dx: 60, dy: 90 }]
@@ -291,15 +389,11 @@
       refs.notes.replaceChildren(...list.map((b, i) => h('li', { class: b.cls || '' }, h('b', null, i + 1), h('span', null, t(b.key, b.vars)))));
       return list.map((b, i) => {
         if (b.fixed) return null;
-        let ax;
-        if (b.photo) {
-          ax = photoPoint(b.photo);
-        } else ax = project(b.at);
-        return { pin: ax, n: i + 1, cls: b.cls };
+        return { pin: project(b.at), n: i + 1, cls: b.cls };
       }).filter(Boolean);
     }
     const leaders = [], taken = [];
-    if (!refs.legend.hidden) { const r = refs.legend.getBoundingClientRect(), v = refs.view.getBoundingClientRect(); taken.push([r.left - v.left, r.top - v.top, r.width + 10, r.height + 10]); }
+    [refs.legend, refs.partsKey].forEach((el) => { if (!el.hidden) { const r = el.getBoundingClientRect(), v = refs.view.getBoundingClientRect(); taken.push([r.left - v.left, r.top - v.top, r.width + 10, r.height + 10]); } });
     list.forEach((b) => {
       const el = h('div', { class: 'balloon' + (b.cls ? ' ' + b.cls : '') }, t(b.key, b.vars));
       layer.append(el);
@@ -307,15 +401,9 @@
       let ax = null, x, y;
       if (b.fixed) { x = box.w - w - 90; y = box.h - ht - 14; }
       else {
-        if (b.photo) {
-          ax = photoPoint(b.photo);
-          x = ax[0] + b.dx * scale - (b.dx < 0 ? w : 0);
-          y = ax[1] + b.dy * scale - (b.dy < 0 ? ht : 0);
-        } else {
-          ax = project(b.at);
-          const spot = freeSpot(ax, w, ht, box, taken);
-          x = spot[0]; y = spot[1];
-        }
+        ax = project(b.at);
+        const spot = freeSpot(ax, w, ht, box, taken);
+        x = spot[0]; y = spot[1];
       }
       x = Math.max(8, Math.min(box.w - w - 8, x));
       y = Math.max(8, Math.min(box.h - ht - 8, y));
@@ -338,7 +426,7 @@
         h('b', null, l[0].toUpperCase()), l[1]))) : null;
     const pills = Array.from({ length: STEPS }, (_, i) => i + 1).map((n) => h('button', {
       type: 'button', class: 'pill' + (n === state.step ? ' on' : '') + (n < state.step ? ' done' : ''), 'aria-current': n === state.step ? 'step' : null,
-      onclick: () => goStep(n)
+      onclick: () => goTo(n, 0)
     }, h('span', { class: 'num' }, n), h('span', { class: 'name' }, t('step.' + n))));
     bar.replaceChildren(
       h('span', { class: 'mark', 'aria-hidden': 'true' }),
@@ -357,14 +445,29 @@
     loadCatalog(code).then(() => set({ lang: code, langOpen: false }));
   }
 
-  function goStep(n) {
-    const changes = { step: n, sub: 0, force: null, explode: 0, scale: n === 4 ? 50 : 1, fix: 0, split: 0.58 };
-    flyTo(stepView(n, 0));
+  // Vai para uma etapa e subetapa; trocar de etapa volta a força, a deformada e a mudança de forma ao início.
+  function goTo(n, sub) {
+    sub = sub || 0;
+    const changes = { step: n, sub, explode: n === 1 && sub === 3 ? 0.6 : 0, playing: false };
+    if (n !== state.step) Object.assign(changes, { force: null, scale: n === 3 ? 50 : 1, fix: 0 });
+    flyTo(stepView(n, sub));
     set(changes);
+  }
+  const subsOf = (n) => SUBS[n] || 1;
+  function next() {
+    const s = state;
+    if (s.sub + 1 < subsOf(s.step)) goTo(s.step, s.sub + 1);
+    else goTo(s.step === STEPS ? 1 : s.step + 1, 0);
+  }
+  function back() {
+    const s = state;
+    if (s.sub > 0) goTo(s.step, s.sub - 1);
+    else if (s.step > 1) goTo(s.step - 1, subsOf(s.step - 1) - 1);
   }
   function preset(name) {
     const p = PRESETS[name];
-    const target = Array.isArray(p.target) ? p.target : p.target === 'hot' && model ? model.vmmaxAt : p.target === 'hole' && model ? [model.hole[0] - 4, model.hole[1], -32] : null;
+    const target = Array.isArray(p.target) ? p.target : p.target === 'hot' && model ? model.vmmaxAt : p.target === 'hole' && model ? [model.hole[0] - 4, model.hole[1], -32]
+      : p.target === 'dent' && model ? [model.hole[0] - 12, 0, -58] : null;
     return { yaw: p.yaw, pitch: p.pitch, zoom: p.target && !model ? 1 : p.zoom, target, px: 0, py: 0 };
   }
   function flyTo(name) {
@@ -375,11 +478,33 @@
   // ---------------------------------------------------------------- coluna
   const opt = (on, label, pick, attrs) => h('button', Object.assign({ type: 'button', class: 'opt', 'aria-pressed': String(on), onclick: pick }, attrs || {}), label);
 
+  // Animação dos resultados, como no Mechanical: a força vai de 0 ao valor da etapa e volta, e com ela a deformada e as
+  // cores (caso linear: tudo é proporcional à força).
+  let playId = 0;
+  function play() {
+    const id = ++playId, t0 = performance.now(), period = 2600;
+    const tick = (now) => {
+      if (id !== playId || !state.playing || state.step !== 3) return;
+      const k = 0.5 - 0.5 * Math.cos(2 * Math.PI * ((now - t0) % period) / period);
+      state.force = Math.round(fullForce() * k);
+      if (refs.forceInput) refs.forceInput.value = state.force;
+      light();
+      if (pending) { cancelAnimationFrame(pending); pending = 0; }
+      draw();   // no mesmo quadro: números da coluna, cores e seta andam juntos
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }
+  function togglePlay() {
+    if (state.playing) { playId++; set({ playing: false, force: state.force }); }
+    else { set({ playing: true }); play(); }
+  }
+
   function forceSlider() {
     const f = state.force === null ? fullForce() : state.force;
     refs.forceOut = h('output', null, group(Math.round(f)) + ' N');
     return h('label', { class: 'slider', title: t('control.force_tip') }, t('control.force'),
-      h('input', { type: 'range', min: 0, max: Math.round(fullForce()), step: 25, value: Math.round(f), oninput: (e) => set({ force: Number(e.target.value) }, 'light') }), refs.forceOut);
+      refs.forceInput = h('input', { type: 'range', min: 0, max: Math.round(fullForce()), step: 25, value: Math.round(f), oninput: (e) => { if (state.playing) { playId++; state.playing = false; renderColumn(); } set({ force: Number(e.target.value) }, 'light'); } }), refs.forceOut);
   }
 
   function renderColumn() {
@@ -387,120 +512,62 @@
     if (mode() === 'desk') kids.push(h('div', { class: 'title-row' }, h('h1', null, s.step + '. ' + t('step.' + s.step))));
     else kids.push(refs.notes);
     const subs = (items) => h('div', { class: 'subs', style: { gridTemplateColumns: 'repeat(' + items.length + ', minmax(0, 1fr))' } },
-      items.map((it, i) => opt(s.sub === i, [svg(ICON[it[1]]), t(it[0])], () => {
-        flyTo(stepView(s.step, i));
-        set(s.step === 2 ? { sub: i, explode: i ? 0.6 : 0 } : { sub: i });
-        if (s.step === 1 && i === 2) sweep();
-      })));
-    if (s.step === 1) kids.push(subs([['story.ride', 'ride'], ['story.crank', 'crank'], ['story.loose', 'loose']]));
-    if (s.step === 1 && s.sub === 2) {
-      refs.splitInput = h('input', { type: 'range', min: 0, max: 1, step: 0.01, value: 1 - s.split, 'aria-label': t('control.compare'), oninput: (e) => { sweepId++; set({ split: 1 - Number(e.target.value) }, 'light'); } });
-      kids.push(h('section', { class: 'group' }, h('span', { class: 'group-title' }, t('control.compare')),
-        h('label', { class: 'slider', title: t('control.compare_tip') }, t('dent.new'), refs.splitInput, h('span', { class: 'muted' }, t('dent.worn')))));
-    }
-    if (s.step === 2) kids.push(subs([['sub.assembly', 'cad'], ['sub.loads', 'force']]));
-    if (s.step === 3) kids.push(subs([['model.sim', 'model'], ['model.mesh', 'mesh']]));
-    if (s.step === 2) {
+      items.map((it, i) => opt(s.sub === i, [svg(ICON[it[1]]), t(it[0])], () => goTo(s.step, i))));
+    if (s.step === 1) kids.push(subs([['sub.system', 'ride'], ['sub.problem', 'loose'], ['sub.assembly', 'cad'], ['sub.loads', 'force']]));
+    if (s.step === 2) kids.push(subs([['model.sim', 'model'], ['model.mesh', 'mesh']]));
+    if (s.step === 1 && s.sub >= 2) {
       kids.push(h('section', { class: 'group' }, h('span', { class: 'group-title' }, t('control.explode')),
         h('label', { class: 'slider', title: t('control.explode_tip') }, t('control.assembled'),
           h('input', { type: 'range', min: 0, max: 1, step: 0.01, value: s.explode, 'aria-label': t('control.explode'), oninput: (e) => set({ explode: Number(e.target.value) }, 'light') }),
           h('span', { class: 'muted' }, t('control.exploded')))));
     }
-    if (s.step === 4 || s.step === 5) {
+    if (s.step === 3 || s.step === 4) {
       kids.push(h('section', { class: 'group' }, h('span', { class: 'group-title' }, t('control.force')), forceSlider()));
     }
-    if (s.step === 4) {
+    if (s.step === 3) {
+      kids.push(h('section', { class: 'group' }, h('span', { class: 'group-title' }, t('control.animate')),
+        h('button', { type: 'button', class: 'opt play', 'aria-pressed': String(s.playing), title: t('control.animate_tip'), onclick: togglePlay },
+          svg(s.playing ? ICON.pause : ICON.play), t(s.playing ? 'control.pause' : 'control.play'))));
       kids.push(h('section', { class: 'group' }, h('span', { class: 'group-title' }, t('control.deform')),
         h('div', { class: 'seg' }, [1, 20, 50, 100].map((k) => opt(s.scale === k, [svg(ICON.deform), k + '×'], () => set({ scale: k }),
           { title: k === 1 ? t('control.real_tip') : t('control.deform_tip', { k }) })))));
     }
-    if ((s.step === 4 || s.step === 5) && model) {
+    if ((s.step === 3 || s.step === 4) && model) {
       refs.peakOut = h('b', null, '');
       refs.onsetOut = h('b', null, '');
       kids.push(h('div', { class: 'readout' }, h('span', null, t('readout.peak')), refs.peakOut,
-        s.step === 5 ? [h('span', null, t('readout.yield')), h('b', null, fmt(model.yield) + ' MPa'), h('span', null, t('readout.onset')), refs.onsetOut] : null));
+        s.step === 4 ? [h('span', null, t('readout.yield')), h('b', null, fmt(model.yield) + ' MPa'), h('span', null, t('readout.onset')), refs.onsetOut] : null));
     }
-    if (s.step === 6) {
+    if (s.step === 5) {
       kids.push(h('section', { class: 'group' }, h('span', { class: 'group-title' }, t('fix.title')),
         h('div', { class: 'subs', style: { gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' } },
           [['fix.radius', 'radius'], ['fix.flat', 'flat'], ['fix.wall', 'wall']].map((it, i) => opt(s.fix === i, [svg(ICON[it[1]]), t(it[0])], () => set({ fix: i }), { title: t(it[0] + '_tip') })))));
     }
-    const last = s.step === STEPS;
+    const last = s.step === STEPS && s.sub + 1 >= subsOf(s.step), first = s.step === 1 && s.sub === 0;
     kids.push(h('div', { class: 'foot' },
-      h('button', { type: 'button', class: 'primary', onclick: () => goStep(last ? 1 : s.step + 1) }, svg(last ? ICON.restart : ICON.next), ' ', t(last ? 'nav.restart' : 'nav.next')),
+      h('div', { class: 'nav-row' },
+        h('button', { type: 'button', class: 'secondary', disabled: first, onclick: back, title: t('nav.prev_tip') }, svg(ICON.prev), ' ', t('nav.prev')),
+        h('button', { type: 'button', class: 'primary', onclick: next, title: t(last ? 'nav.restart' : 'nav.next_tip') }, svg(last ? ICON.restart : ICON.next), ' ', t(last ? 'nav.restart' : 'nav.next'))),
       h('button', { type: 'button', class: 'link', title: t('common.restore_tip'), onclick: () => flyTo(stepView(s.step, s.sub)) }, t('common.restore'))));
     column.replaceChildren(...kids);
   }
   // ---------------------------------------------------------------- figura
-  // Fotos da etapa 1 cobrem a figura; focus é o ponto da foto que fica à vista quando ela é cortada.
-  const PHOTOS = [
-    { src: 'img/cyclist.jpg', focus: [0.45, 0.6] },
-    { src: 'img/crank-road.jpg', focus: [0.5, 0.45] },
-    { src: 'img/dent-before.jpg', after: 'img/dent-after.jpg', focus: [0.72, 0.45] }
-  ];
-  const DENT_AT = [0.715, 0.52];
-  const showsPhoto = () => (state.step === 1 ? PHOTOS[state.sub] : null);
-  const showsResult = () => state.step >= 4;
-  const showsCad = () => state.step === 2 || (state.step === 3 && state.sub === 0);
-  const showsPedal = () => state.step === 2;
-
-  // Retângulo da foto na figura (object-fit: cover com object-position = focus).
-  function photoRect() {
-    const p = showsPhoto(), img = refs.img, W = refs.view.clientWidth, H = refs.view.clientHeight;
-    if (!p || !img.naturalWidth) return { x: 0, y: 0, w: W, h: H };
-    const s = Math.max(W / img.naturalWidth, H / img.naturalHeight), w = img.naturalWidth * s, h = img.naturalHeight * s;
-    return { x: (W - w) * p.focus[0], y: (H - h) * p.focus[1], w, h };
-  }
-  const photoPoint = (f) => { const r = photoRect(); return [r.x + f[0] * r.w, r.y + f[1] * r.h]; };
-  // Ao abrir a folga, a divisão varre a foto da peça nova para a amassada.
-  let sweepId = 0;
-  function sweep() {
-    const id = ++sweepId, t0 = performance.now(), from = 0.98, to = 0.58;
-    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { set({ split: to }, 'light'); return; }
-    state.split = from;
-    const step = (now) => {
-      if (id !== sweepId || state.step !== 1 || state.sub !== 2) return;
-      const k = Math.min(1, (now - t0 - 350) / 1400), e = k <= 0 ? 0 : 1 - Math.pow(1 - k, 3);
-      set({ split: from + (to - from) * e }, 'light');
-      if (k < 1) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }
-  function placeSplit() {
-    const p = showsPhoto(), on = !!(p && p.after);
-    refs.after.hidden = !on; refs.split.hidden = !on;
-    if (!on) return;
-    const r = photoRect(), x = Math.max(0, Math.min(refs.view.clientWidth, r.x + state.split * r.w));
-    refs.after.style.clipPath = 'inset(0 0 0 ' + x + 'px)';
-    refs.split.style.left = x + 'px';
-    refs.splitNew.hidden = x < 120;
-    refs.splitWorn.hidden = x > refs.view.clientWidth - 120;
-    if (refs.splitInput && document.activeElement !== refs.splitInput) refs.splitInput.value = 1 - state.split;
-  }
+  const showsResult = () => state.step >= 3;
+  const showsCad = () => state.step === 1 || (state.step === 2 && state.sub === 0);
+  const showsPedal = () => state.step === 1;
+  const showsBike = () => state.step === 1 && state.sub === 0;
+  const showsDent = () => state.step === 1 && state.sub === 1;
 
   function renderFigure() {
-    const figure = document.getElementById('figure'), photo = showsPhoto();
+    const figure = document.getElementById('figure');
     refs.scene.setAttribute('aria-label', t('aria.scene'));
     refs.recenter.textContent = t('common.restore');
-    const message = photo ? '' : state.failed ? t(state.failed) : !model ? t('message.loading') : '';
+    const message = state.failed ? t(state.failed) : !model ? t('message.loading') : '';
     refs.status.textContent = message;
     refs.status.hidden = !message;
-    refs.photo.hidden = !photo;
-    refs.scene.style.visibility = photo ? 'hidden' : 'visible';
-    refs.recenter.hidden = !!photo;
-    if (photo) {
-      refs.img.alt = t('aria.photo', { what: t(['story.ride', 'story.crank', 'story.loose'][state.sub]) });
-      refs.img.style.objectPosition = photo.focus[0] * 100 + '% ' + photo.focus[1] * 100 + '%';
-      refs.after.style.objectPosition = refs.img.style.objectPosition;
-      if (refs.img.getAttribute('src') !== photo.src) refs.img.src = photo.src;
-      if (photo.after && refs.after.getAttribute('src') !== photo.after) refs.after.src = photo.after;
-      refs.after.alt = t('aria.photo', { what: t('dent.worn') });
-      refs.splitNew.textContent = t('dent.new');
-      refs.splitWorn.textContent = t('dent.worn');
-    }
-    refs.tag.hidden = !(photo && photo.after);
+    refs.tag.hidden = !showsDent();
     refs.tag.textContent = t('tag.illustration');
-    refs.partsKey.hidden = !model || state.step !== 2;
+    refs.partsKey.hidden = !model || state.step !== 1 || state.sub < 2;
     refs.partsKey.replaceChildren(...PART_COLORS.map((c, i) => h('span', null, h('i', { style: { background: c } }), t(PART_KEYS[i]))));
     refs.legendTitle = h('div', { style: { fontWeight: '700' } });
     refs.legendUnit = h('div', { class: 'unit' });
@@ -508,7 +575,7 @@
     refs.legend.replaceChildren(refs.legendTitle, refs.legendUnit,
       h('div', { class: 'legend-scale' }, h('div', { class: 'legend-chips', 'aria-hidden': 'true' }, BANDS.slice().reverse().map((c) => h('span', { style: { background: c } }))),
         h('div', { class: 'legend-values' }, refs.legendValues)));
-    refs.legend.hidden = !model || photo || !showsResult();
+    refs.legend.hidden = !model || !showsResult();
     const head = h('div', { class: 'figure-head' }, h('div', { class: 'title-row', style: { minWidth: 0 } }, h('h2', null, state.step + '. ' + t('step.' + state.step))));
     figure.replaceChildren(mode() === 'desk' ? '' : head, refs.view);
   }
@@ -564,9 +631,9 @@
     const compile = (type, src) => { const sh = context.createShader(type); context.shaderSource(sh, src); context.compileShader(sh); return sh; };
     const vs = 'attribute vec3 p;attribute vec3 d;attribute vec3 nr;attribute float b;attribute float vm;' +
       'uniform mat4 m;uniform mat3 rot;uniform float factor;uniform vec3 shift;uniform float vlo;uniform float vhi;uniform float gain;uniform float lift;' +
-      'uniform vec3 c1;uniform vec3 c2;uniform vec3 c3;uniform vec3 c4;uniform vec3 c5;uniform vec3 c6;varying float vt;varying float w;varying vec3 nv;varying vec3 base;' +
+      'uniform vec3 c1;uniform vec3 c2;uniform vec3 c3;uniform vec3 c4;uniform vec3 c5;uniform vec3 c6;uniform vec3 c7;uniform vec3 c8;varying float vt;varying float w;varying vec3 nv;varying vec3 base;' +
       'void main(){vec3 q=p+factor*d+shift;vt=(vm*gain-vlo)/max(vhi-vlo,1e-30);w=vm;nv=rot*nr;' +
-      'vec3 c=b<1.5?c1:(b<2.5?c2:(b<3.5?c3:(b<4.5?c4:(b<5.5?c5:c6))));base=mix(c,vec3(1.0),lift);gl_Position=m*vec4(q,1.0);}';
+      'vec3 c=b<1.5?c1:(b<2.5?c2:(b<3.5?c3:(b<4.5?c4:(b<5.5?c5:(b<6.5?c6:(b<7.5?c7:c8))))));base=mix(c,vec3(1.0),lift);gl_Position=m*vec4(q,1.0);}';
     // modos: 0 cor da peça, 2 resultado (8 faixas até o escoamento, vermelho acima), 3 linha, 5 ilustração do amassamento
     const fs = '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n' +
       'varying float vt;varying float w;varying vec3 nv;varying vec3 base;uniform sampler2D bands;uniform float mode;uniform vec3 ink;uniform float alpha;' +
@@ -584,7 +651,7 @@
     context.useProgram(program);
     attrs = ['p', 'd', 'nr', 'b', 'vm'].map((n) => { const at = context.getAttribLocation(program, n); context.enableVertexAttribArray(at); return at; });
     uniforms = {};
-    ['m', 'rot', 'factor', 'shift', 'vlo', 'vhi', 'gain', 'lift', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'mode', 'ink', 'alpha'].forEach((k) => { uniforms[k] = context.getUniformLocation(program, k); });
+    ['m', 'rot', 'factor', 'shift', 'vlo', 'vhi', 'gain', 'lift', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'mode', 'ink', 'alpha'].forEach((k) => { uniforms[k] = context.getUniformLocation(program, k); });
     const colors = new Uint8Array(BANDS.flatMap((c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16))));
     context.bindTexture(context.TEXTURE_2D, context.createTexture());
     context.pixelStorei(context.UNPACK_ALIGNMENT, 1);
@@ -594,6 +661,8 @@
     gpu = {
       node: make(context.ARRAY_BUFFER, model.node), surf: make(context.ARRAY_BUFFER, model.surf),
       cad: make(context.ARRAY_BUFFER, model.cad.verts), cadTri: make(context.ELEMENT_ARRAY_BUFFER, model.cad.tri), pedal: make(context.ARRAY_BUFFER, model.pedal),
+      loose: make(context.ARRAY_BUFFER, model.loose), dent: make(context.ARRAY_BUFFER, model.dent),
+      bike: make(context.ARRAY_BUFFER, model.bike), bikeLines: make(context.ARRAY_BUFFER, model.bikeLines),
       tri: make(context.ELEMENT_ARRAY_BUFFER, model.tri), nt: model.tri.length,
       feat: make(context.ELEMENT_ARRAY_BUFFER, model.feat), nf: model.feat.length,
       edges: make(context.ELEMENT_ARRAY_BUFFER, model.edges), ne: model.edges.length
@@ -610,7 +679,7 @@
   }
   function camera(w, ht) {
     const R = rotation(), c = view.target || model.center, s = view.zoom * Math.min(w, ht) / (2.1 * model.radius);
-    const S = [2 * s / w, 2 * s / ht, -1 / (3 * model.radius)], pan = [2 * view.px / w, 2 * view.py / ht, 0];
+    const S = [2 * s / w, 2 * s / ht, -1 / (3 * (showsBike() || tween ? 1500 : model.radius))], pan = [2 * view.px / w, 2 * view.py / ht, 0];
     const m = new Float32Array(16);
     for (let i = 0; i < 3; i++) {
       for (let j = 0; j < 3; j++) m[4 * j + i] = S[i] * R[i][j];
@@ -645,17 +714,6 @@
     const over2d = refs.over, obox = size(over2d), c2 = over2d.getContext('2d');
     c2.setTransform(obox.ratio, 0, 0, obox.ratio, 0, 0);
     c2.clearRect(0, 0, obox.w, obox.h);
-    if (showsPhoto()) {
-      placeSplit();
-      const p = showsPhoto();
-      if (p.after && state.split < DENT_AT[0] + 0.02) {
-        const q = photoPoint(DENT_AT), r = photoRect().w * 0.055;
-        c2.strokeStyle = YIELD_COLOR; c2.lineWidth = 2.5; c2.setLineDash([6, 4]);
-        c2.beginPath(); c2.arc(q[0], q[1], r, 0, 2 * Math.PI); c2.stroke(); c2.setLineDash([]);
-      }
-      leaders(c2, placeBalloons(null, obox));
-      return;
-    }
     const cv = refs.scene;
     if (!model || !cv.clientWidth || glFailed) { refs.balloons.replaceChildren(); return; }
     if (!gl) {
@@ -677,7 +735,7 @@
     gl.uniform1f(u.vlo, 0);
     gl.uniform1f(u.vhi, model.yield);
     const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
-    PART_COLORS.forEach((c, i) => gl.uniform3fv(u['c' + (i + 1)], rgb(c)));
+    PART_COLORS.concat(BIKE_COLORS).forEach((c, i) => gl.uniform3fv(u['c' + (i + 1)], rgb(c)));
     gl.uniform3fv(u.ink, [0.07, 0.08, 0.09]);
     const pass = (buf, elems, first, count, prim, o) => {
       if (!count) return;
@@ -685,16 +743,19 @@
       gl.uniform3fv(u.shift, o.shift || [0, 0, 0]); gl.uniform1f(u.alpha, o.alpha || 1); gl.uniform1f(u.mode, o.mode); gl.uniform1f(u.lift, o.lift || 0); gl.uniform1f(u.factor, o.factor || 0);
       if (elems) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elems); gl.drawElements(prim, count, gl.UNSIGNED_INT, 4 * first); } else gl.drawArrays(prim, first, count);
     };
-    const mesh = s.step === 3 && s.sub === 1, ghost = s.step === 3 && s.sub === 0;
+    const mesh = s.step === 2 && s.sub === 1, ghost = s.step === 2 && s.sub === 0, dent = showsDent(), bike = showsBike();
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
-    pass(g.surf, g.tri, 0, g.nt, gl.TRIANGLES, { mode: result ? 2 : 0, lift: mesh ? 0.25 : 0, factor });
+    if (dent) pass(g.dent, g.tri, 0, g.nt, gl.TRIANGLES, { mode: 5, factor: 1 });
+    else pass(g.surf, g.tri, 0, g.nt, gl.TRIANGLES, { mode: result ? 2 : 0, lift: mesh ? 0.25 : 0, factor });
     if (showsCad() && !ghost) model.parts.forEach((p) => {
       if (p.buffer === 'cad') pass(g.cad, g.cadTri, 3 * p.range.first, 3 * p.range.count, gl.TRIANGLES, { mode: 0, shift: partShift(p.name) });
-      else if (showsPedal()) pass(g.pedal, null, 0, model.pedal.length / 12, gl.TRIANGLES, { mode: 0, shift: partShift('pedal') });
+      else if (showsPedal()) pass(dent ? g.loose : g.pedal, null, 0, model.pedal.length / 12, gl.TRIANGLES, { mode: 0, shift: partShift('pedal') });
     });
+    if (bike) pass(g.bike, null, 0, model.bike.length / 12, gl.TRIANGLES, { mode: 0 });
     gl.disable(gl.POLYGON_OFFSET_FILL);
     if (mesh) pass(g.node, g.edges, 0, g.ne, gl.LINES, { mode: 3 });
-    else if (!result) pass(g.node, g.feat, 0, g.nf, gl.LINES, { mode: 3 });
+    else if (!result && !dent && !bike) pass(g.node, g.feat, 0, g.nf, gl.LINES, { mode: 3 });
+    if (bike) pass(g.bikeLines, null, 0, model.bikeLines.length / 12, gl.LINES, { mode: 3 });
     if (ghost) {
       // as outras peças ficam fantasmas: saem do cálculo e viram fixações
       gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
@@ -713,12 +774,12 @@
       c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0] - 9 * Math.cos(ang), b[1] - 9 * Math.sin(ang)); c.stroke();
       c.beginPath(); c.moveTo(b[0], b[1]); c.lineTo(b[0] - 14 * Math.cos(ang - 0.4), b[1] - 14 * Math.sin(ang - 0.4)); c.lineTo(b[0] - 14 * Math.cos(ang + 0.4), b[1] - 14 * Math.sin(ang + 0.4)); c.closePath(); c.fill();
     };
-    if ((s.step === 2 && s.sub === 1) || s.step === 4) {
+    if ((s.step === 1 && (s.sub === 0 || s.sub === 3)) || s.step === 3) {
       const pz = showsPedal() ? partShift('pedal')[2] : 0, p = [M.pilot[0], M.pilot[1], M.pilot[2] + pz];
-      const tip = f.project([p[0], 10, p[2]]), tail = f.project([p[0], 75, p[2]]);
+      const reach = showsBike() ? 260 : 75, tip = f.project([p[0], 10, p[2]]), tail = f.project([p[0], reach, p[2]]);
       arrow(tail, tip, '#DE1423', 3);
-      if (s.step >= 4) { c.fillStyle = '#DE1423'; c.fillText(group(Math.round(fullForce() * gain())) + ' N', tail[0] + 8, tail[1] + 4); }
-      if (s.step === 2) {
+      if (s.step >= 3) { c.fillStyle = '#DE1423'; c.fillText(group(Math.round(fullForce() * gain())) + ' N', tail[0] + 8, tail[1] + 4); }
+      if (s.step === 1 && s.sub === 3) {
         const y = 24, a = f.project([M.hole[0], y, M.hole[2]]), b = f.project([p[0], y, p[2]]);
         c.strokeStyle = ink; c.lineWidth = 1; c.setLineDash([4, 3]);
         c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke(); c.setLineDash([]);
@@ -726,7 +787,7 @@
         c.fillStyle = ink; c.fillText(PEDAL_OFFSET + ' mm', Math.max(a[0], b[0]) + 10, (a[1] + b[1]) / 2 + 4);
       }
     }
-    if (showsResult() && s.step === 4) {
+    if (showsResult() && s.step === 3) {
       const at = M.vmmaxAt, q = f.project([0, 1, 2].map((k) => at[k])), label = 'Max  ' + fmt(M.vmmax * gain()), w = c.measureText(label).width + 14;
       const x = q[0] + 26 + w > box.w - 4 ? q[0] - 26 - w : q[0] + 26, y = q[1] + 20;
       c.strokeStyle = ink; c.lineWidth = 1.2; c.beginPath(); c.moveTo(q[0], q[1]); c.lineTo(x < q[0] ? x + w : x, y + 11); c.stroke();
@@ -737,8 +798,9 @@
       c.strokeStyle = color; c.lineWidth = 2.5; c.setLineDash([6, 4]);
       c.beginPath(); c.arc(q[0], q[1], 26, 0, 2 * Math.PI); c.stroke(); c.setLineDash([]);
     };
-    if (s.step === 5 && fullForce() * gain() >= onset()) ring(M.vmmaxAt, YIELD_COLOR);
-    if (s.step === 6) ring(fixSpots()[s.fix][0], '#DE1423');
+    if (s.step === 4 && fullForce() * gain() >= onset()) ring(M.vmmaxAt, YIELD_COLOR);
+    if (s.step === 5) ring(fixSpots()[s.fix][0], '#DE1423');
+    if (showsDent()) ring([M.hole[0] - 9.5, 0, -36.5], YIELD_COLOR);
     const R = f.R, ox = box.w - 56, oy = box.h - 56;
     [['X', '#E0301E', 0], ['Y', '#1F9D3A', 1], ['Z', '#1F4FD8', 2]].map((a) => ({ a, z: R[2][a[2]] })).sort((p, q) => p.z - q.z).forEach((e) => {
       const a = e.a, dx = 34 * R[0][a[2]], dy = -34 * R[1][a[2]];
@@ -790,18 +852,6 @@
   function persistent() {
     refs.scene = h('canvas', { class: 'scene', tabindex: '0' });
     refs.over = h('canvas', { class: 'overlay', 'aria-hidden': 'true' });
-    refs.img = h('img', { alt: '' });
-    refs.img.addEventListener('load', () => schedule());
-    refs.after = h('img', { alt: '', class: 'after' });
-    refs.after.addEventListener('load', () => schedule());
-    refs.splitNew = h('span', null);
-    refs.splitWorn = h('span', null);
-    refs.split = h('div', { class: 'split', 'aria-hidden': 'true' }, h('span', { class: 'split-knob' }, svg(ICON.drag)), h('span', { class: 'split-tags' }, refs.splitNew, refs.splitWorn));
-    refs.photo = h('div', { class: 'photo' }, refs.img, refs.after, refs.split);
-    // arrastar na foto move a divisão entre a peça nova e a amassada
-    const drag = (e) => { const r = photoRect(), v = refs.view.getBoundingClientRect(); set({ split: Math.max(0, Math.min(1, (e.clientX - v.left - r.x) / r.w)) }, 'light'); };
-    refs.photo.addEventListener('pointerdown', (e) => { if (!showsPhoto() || !showsPhoto().after) return; sweepId++; refs.photo.setPointerCapture(e.pointerId); drag(e); });
-    refs.photo.addEventListener('pointermove', (e) => { if (refs.photo.hasPointerCapture(e.pointerId)) drag(e); });
     refs.status = h('div', { class: 'status', role: 'status' });
     refs.legend = h('div', { class: 'legend' });
     refs.balloons = h('div', { class: 'balloons', 'aria-live': 'polite' });
@@ -809,7 +859,7 @@
     refs.tag = h('span', { class: 'tag' });
     refs.partsKey = h('div', { class: 'partskey' });
     refs.recenter = h('button', { type: 'button', class: 'quiet recenter', onclick: () => flyTo(stepView(state.step, state.sub)) });
-    refs.view = h('div', { class: 'view' }, refs.scene, refs.photo, refs.over, refs.legend, refs.partsKey, refs.tag, refs.balloons, refs.recenter, refs.status);
+    refs.view = h('div', { class: 'view' }, refs.scene, refs.over, refs.legend, refs.partsKey, refs.tag, refs.balloons, refs.recenter, refs.status);
     const sc = refs.scene;
     sc.addEventListener('contextmenu', (e) => e.preventDefault());
     sc.addEventListener('pointerdown', (e) => { tween = null; touches.set(e.pointerId, { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey }); sc.setPointerCapture(e.pointerId); pinch = null; });
@@ -859,7 +909,7 @@
   Promise.all([loadCatalog('pt'), loadCatalog(state.lang)])
     .then(() => {
       const deep = /^#(\d)(?:\.(\d))?$/.exec(window.location.hash);
-      if (deep && +deep[1] >= 1 && +deep[1] <= STEPS) { goStep(+deep[1]); if (deep[2]) { state.sub = +deep[2]; if (state.step === 2 && state.sub) state.explode = 0.6; view = preset(stepView(state.step, state.sub)); tween = null; } }
+      if (deep && +deep[1] >= 1 && +deep[1] <= STEPS) { goTo(+deep[1], Math.min(+(deep[2] || 0), subsOf(+deep[1]) - 1)); view = preset(stepView(state.step, state.sub)); tween = null; }
       render(); loadModel();
     })
     .catch(() => { document.getElementById('figure').textContent = 'Crank Simulation: os textos não carregaram.'; });
