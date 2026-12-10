@@ -59,8 +59,8 @@
     hot: { yaw: Math.PI + 0.3, pitch: 0.55, zoom: 4.2, target: 'hot' },
     fix: { yaw: Math.PI + 0.3, pitch: 0.5, zoom: 2.6, target: 'hole' }
   };
-  const stepView = (step, sub) => (step === 1 ? ['system', 'dent', 'assembly', 'parts'][sub || 0] : step === 4 ? 'hot' : step === 5 ? 'fix' : 'far');
-  const state = { step: 1, sub: 0, force: null, scale: 50, explode: 0, fix: 0, playing: false, langOpen: false, share: false, failed: '' };
+  const stepView = (step, sub) => (step === 1 ? ['system', 'dent', 'assembly', 'parts'][sub || 0] : step === 4 ? 'hot' : step === 5 ? (state.fix === 1 ? 'far' : 'fix') : 'far');
+  const state = { step: 1, sub: 0, force: null, scale: 50, explode: 0, fix: 0, compare: 'after', playing: false, langOpen: false, share: false, failed: '' };
   const stored = (key) => { try { return localStorage.getItem('crank.' + key); } catch (e) { return null; } };
   const store = (key, value) => { try { localStorage.setItem('crank.' + key, value); } catch (e) { /* sem armazenamento */ } };
   state.theme = stored('theme') === 'dark' ? 'dark' : 'light';
@@ -69,10 +69,13 @@
 
   const catalogs = {};
   let model = null;
+  // rodadas da solução, na ordem das opções: raio de 1 mm, sem o rebaixo, região 1 mm mais espessa
+  const FIXES = ['fix-radius', 'fix-flat', 'fix-wall'];
+  const variants = [null, null, null];
   let view = { yaw: PRESETS.far.yaw, pitch: PRESETS.far.pitch, zoom: 1, target: null, px: 0, py: 0 };
   let tween = null;
   const refs = {};
-  let gl = null, glFailed = false, gpu = null, attrs = null, uniforms = null, pending = 0, qrLoading = null;
+  let gl = null, glFailed = false, gpu = null, makeBuffer = null, attrs = null, uniforms = null, pending = 0, qrLoading = null;
   const touches = new Map();
   let pinch = null;
 
@@ -145,10 +148,16 @@
     head.blocks.forEach((b) => { m[b[0]] = new kinds[b[1]](buf, 8 + hl + b[2], b[3]); });
     return m;
   }
+  // As três rodadas da solução chegam depois, sem atrasar a abertura.
+  function loadVariants() {
+    FIXES.forEach((name, i) => fetchPackage('data/' + name + '.txt').then((buf) => { variants[i] = parse(buf); if (state.step === 5) render(); }, () => {}));
+  }
+  // O resultado mostrado: na solução, a rodada com a mudança escolhida (ou a original, em "Original").
+  const shown = () => (state.step === 5 && state.compare === 'after' && variants[state.fix]) || model;
   function loadModel() {
     if (typeof DecompressionStream === 'undefined') { set({ failed: 'message.unpack' }); return; }
     Promise.all([fetchPackage('data/model.txt'), fetchPackage('data/cad.txt')])
-      .then((bufs) => { model = parse(bufs[0]); model.cad = parseCad(bufs[1]); buildParts(); view = preset(stepView(state.step, state.sub)); tween = null; render(); })
+      .then((bufs) => { model = parse(bufs[0]); model.cad = parseCad(bufs[1]); buildParts(); view = preset(stepView(state.step, state.sub)); tween = null; render(); loadVariants(); })
       .catch(() => set({ failed: 'message.load_failed' }));
   }
   function parse(buf) {
@@ -356,12 +365,15 @@
         ? [{ at: hot, key: 'b.yield', vars: { y: fmt(M.yield) }, dx: -270, dy: -120, cls: 'alert' }, { at: [hole[0], -hole[1] - 7.5, -35], key: 'b.repeat', dx: 60, dy: 90 }]
         : [{ at: hot, key: 'b.safe', vars: { f: group(Math.round(onset())) }, dx: -270, dy: -120 }];
     }
-    const spot = fixSpots()[state.fix];
-    return [{ at: spot[0], key: spot[1], cls: 'key' }, { fixed: [1, 1], key: 'b.next' }];
+    const v = variants[state.fix];
+    if (!v) return [];
+    if (state.compare === 'before') return [{ at: M.holePeakAt, key: 'b.fix_before', vars: { v: fmt(M.holePeak) }, cls: 'alert' }];
+    const list = [{ at: v.holePeakAt, key: 'b.fix_peak', vars: { a: fmt(M.holePeak), b: fmt(v.holePeak), p: pct(v.holePeak, M.holePeak) }, cls: 'key' }];
+    if (Math.hypot(v.vmmaxAt[0] - v.holePeakAt[0], v.vmmaxAt[1] - v.holePeakAt[1]) > 25) list.push({ at: v.vmmaxAt, key: 'b.fix_moved', vars: { v: fmt(v.vmmax) } });
+    list.push({ at: v.holePeakAt, key: ['b.radius', 'b.flat', 'b.wall'][state.fix] });
+    return list;
   }
-
-  // Onde cada mudança de forma atua: a borda do rebaixo (o pico), o degrau em volta do furo, a parede da ponta.
-  const fixSpots = () => [[model.vmmaxAt, 'b.radius'], [[model.hole[0], model.hole[1] + 10, -35.5], 'b.flat'], [[model.hole[0] + 14, 0, -30], 'b.wall']];
+  const pct = (b, a) => (b < a ? '−' : '+') + (Math.abs(b / a - 1) * 100).toFixed(1) + '%';
 
   // Primeiro lugar livre em volta da âncora, começando pela direção que se afasta do centro da figura.
   function freeSpot(ax, w, ht, box, taken) {
@@ -449,7 +461,7 @@
   function goTo(n, sub) {
     sub = sub || 0;
     const changes = { step: n, sub, explode: n === 1 && sub === 3 ? 0.6 : 0, playing: false };
-    if (n !== state.step) Object.assign(changes, { force: null, scale: n === 3 ? 50 : 1, fix: 0 });
+    if (n !== state.step) Object.assign(changes, { force: null, scale: n === 3 ? 50 : 1, fix: 0, compare: 'after' });
     flyTo(stepView(n, sub));
     set(changes);
   }
@@ -539,9 +551,21 @@
         s.step === 4 ? [h('span', null, t('readout.yield')), h('b', null, fmt(model.yield) + ' MPa'), h('span', null, t('readout.onset')), refs.onsetOut] : null));
     }
     if (s.step === 5) {
+      const pick = (i) => { state.fix = i; flyTo(stepView(5, 0)); set({ fix: i }); };
       kids.push(h('section', { class: 'group' }, h('span', { class: 'group-title' }, t('fix.title')),
         h('div', { class: 'subs', style: { gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' } },
-          [['fix.radius', 'radius'], ['fix.flat', 'flat'], ['fix.wall', 'wall']].map((it, i) => opt(s.fix === i, [svg(ICON[it[1]]), t(it[0])], () => set({ fix: i }), { title: t(it[0] + '_tip') })))));
+          [['fix.radius', 'radius'], ['fix.flat', 'flat'], ['fix.wall', 'wall']].map((it, i) => opt(s.fix === i,
+            [svg(ICON[it[1]]), t(it[0]), h('small', { class: 'muted' }, variants[i] ? fmt(variants[i].holePeak) + ' MPa' : '…')], () => pick(i), { title: t(it[0] + '_tip') })))));
+      kids.push(h('section', { class: 'group' }, h('span', { class: 'group-title' }, t('fix.compare')),
+        h('div', { class: 'seg' }, [['before', 'fix.before'], ['after', 'fix.after']].map((c) => opt(s.compare === c[0], t(c[1]), () => set({ compare: c[0] }), { title: t('fix.compare_tip') })))));
+      const v = variants[s.fix];
+      if (model && v) {
+        const row = (label, a, b, better) => [h('span', null, t(label)), h('b', null, a, ' → ', h('span', { class: better ? 'gain' : '' }, b))];
+        kids.push(h('div', { class: 'readout' },
+          row('readout.hole', fmt(model.holePeak), fmt(v.holePeak) + ' MPa (' + pct(v.holePeak, model.holePeak) + ')', v.holePeak < model.holePeak),
+          row('readout.onset', group(Math.round(onset())), group(Math.round(model.force * model.yield / v.vmmax)) + ' N', v.vmmax < model.vmmax),
+          row('readout.max', fmt(model.vmmax), fmt(v.vmmax) + ' MPa', v.vmmax < model.vmmax)));
+      }
     }
     const last = s.step === STEPS && s.sub + 1 >= subsOf(s.step), first = s.step === 1 && s.sub === 0;
     kids.push(h('div', { class: 'foot' },
@@ -583,7 +607,7 @@
   function light() {
     if (refs.forceOut) refs.forceOut.textContent = group(Math.round(state.force === null ? fullForce() : state.force)) + ' N';
     if (model) {
-      const g = gain(), peak = model.vmmax * g, y = model.yield;
+      const g = gain(), peak = shown().vmmax * g, y = model.yield;
       if (refs.peakOut) refs.peakOut.textContent = fmt(model.vmmax * g) + ' MPa';
       if (refs.onsetOut) refs.onsetOut.textContent = group(Math.round(onset())) + ' N';
       refs.legendTitle.textContent = t('legend.vm');
@@ -658,6 +682,7 @@
     context.texImage2D(context.TEXTURE_2D, 0, context.RGB, 9, 1, 0, context.RGB, context.UNSIGNED_BYTE, colors);
     [[context.TEXTURE_MIN_FILTER, context.NEAREST], [context.TEXTURE_MAG_FILTER, context.NEAREST], [context.TEXTURE_WRAP_S, context.CLAMP_TO_EDGE], [context.TEXTURE_WRAP_T, context.CLAMP_TO_EDGE]].forEach((q) => context.texParameteri(context.TEXTURE_2D, q[0], q[1]));
     const make = (target, data) => { const b = context.createBuffer(); context.bindBuffer(target, b); context.bufferData(target, data, context.STATIC_DRAW); return b; };
+    makeBuffer = make;
     gpu = {
       node: make(context.ARRAY_BUFFER, model.node), surf: make(context.ARRAY_BUFFER, model.surf),
       cad: make(context.ARRAY_BUFFER, model.cad.verts), cadTri: make(context.ELEMENT_ARRAY_BUFFER, model.cad.tri), pedal: make(context.ARRAY_BUFFER, model.pedal),
@@ -668,6 +693,16 @@
       edges: make(context.ELEMENT_ARRAY_BUFFER, model.edges), ne: model.edges.length
     };
     return true;
+  }
+  // Buffers da superfície de uma rodada (a original usa os do início; as da solução são feitas na primeira vez).
+  function gpuOf(m) {
+    if (m === model) return gpu;
+    if (!m.gpu) {
+      const A = gl.ARRAY_BUFFER, E = gl.ELEMENT_ARRAY_BUFFER;
+      m.gpu = { node: makeBuffer(A, m.node), surf: makeBuffer(A, m.surf), tri: makeBuffer(E, m.tri), nt: m.tri.length,
+        feat: makeBuffer(E, m.feat), nf: m.feat.length, edges: makeBuffer(E, m.edges), ne: m.edges.length };
+    }
+    return m.gpu;
   }
   function bind(buffer) {
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -746,7 +781,7 @@
     const mesh = s.step === 2 && s.sub === 1, ghost = s.step === 2 && s.sub === 0, dent = showsDent(), bike = showsBike();
     gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 1);
     if (dent) pass(g.dent, g.tri, 0, g.nt, gl.TRIANGLES, { mode: 5, factor: 1 });
-    else pass(g.surf, g.tri, 0, g.nt, gl.TRIANGLES, { mode: result ? 2 : 0, lift: mesh ? 0.25 : 0, factor });
+    else { const r = gpuOf(shown()); pass(r.surf, r.tri, 0, r.nt, gl.TRIANGLES, { mode: result ? 2 : 0, lift: mesh ? 0.25 : 0, factor }); }
     if (showsCad() && !ghost) model.parts.forEach((p) => {
       if (p.buffer === 'cad') pass(g.cad, g.cadTri, 3 * p.range.first, 3 * p.range.count, gl.TRIANGLES, { mode: 0, shift: partShift(p.name) });
       else if (showsPedal()) pass(dent ? g.loose : g.pedal, null, 0, model.pedal.length / 12, gl.TRIANGLES, { mode: 0, shift: partShift('pedal') });
@@ -787,8 +822,8 @@
         c.fillStyle = ink; c.fillText(PEDAL_OFFSET + ' mm', Math.max(a[0], b[0]) + 10, (a[1] + b[1]) / 2 + 4);
       }
     }
-    if (showsResult() && s.step === 3) {
-      const at = M.vmmaxAt, q = f.project([0, 1, 2].map((k) => at[k])), label = 'Max  ' + fmt(M.vmmax * gain()), w = c.measureText(label).width + 14;
+    if (showsResult() && (s.step === 3 || s.step === 5)) {
+      const S = shown(), at = S.vmmaxAt, q = f.project([0, 1, 2].map((k) => at[k])), label = 'Max  ' + fmt(S.vmmax * gain()), w = c.measureText(label).width + 14;
       const x = q[0] + 26 + w > box.w - 4 ? q[0] - 26 - w : q[0] + 26, y = q[1] + 20;
       c.strokeStyle = ink; c.lineWidth = 1.2; c.beginPath(); c.moveTo(q[0], q[1]); c.lineTo(x < q[0] ? x + w : x, y + 11); c.stroke();
       c.fillStyle = '#FF0000'; c.fillRect(x, y, w, 22); c.fillStyle = '#FFFFFF'; c.fillText(label, x + 7, y + 15.5);
@@ -799,7 +834,7 @@
       c.beginPath(); c.arc(q[0], q[1], 26, 0, 2 * Math.PI); c.stroke(); c.setLineDash([]);
     };
     if (s.step === 4 && fullForce() * gain() >= onset()) ring(M.vmmaxAt, YIELD_COLOR);
-    if (s.step === 5) ring(fixSpots()[s.fix][0], '#DE1423');
+    if (s.step === 5) ring(shown().holePeakAt, shown().holePeak >= M.yield ? YIELD_COLOR : '#DE1423');
     if (showsDent()) ring([M.hole[0] - 9.5, 0, -36.5], YIELD_COLOR);
     const R = f.R, ox = box.w - 56, oy = box.h - 56;
     [['X', '#E0301E', 0], ['Y', '#1F9D3A', 1], ['Z', '#1F4FD8', 2]].map((a) => ({ a, z: R[2][a[2]] })).sort((p, q) => p.z - q.z).forEach((e) => {
